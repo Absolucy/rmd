@@ -2,19 +2,37 @@ pub mod error;
 pub mod metadata;
 
 use std::{
+    fmt,
     fs::File,
-    io::{BufRead, BufReader, Seek},
+    io::{BufRead, BufReader, Cursor, Seek},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use png::{ColorType, Decoder, Limits, OutputInfo, Reader, Transformations};
 
 use crate::{error::IconError, metadata::Metadata};
 
 const DECODE_LIMIT: usize = 1 << 28;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IconSource {
+    Path(PathBuf),
+    Embedded { name: String, bytes: Arc<[u8]> },
+}
+
+impl fmt::Display for IconSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(path) => write!(f, "{}", path.display()),
+            Self::Embedded { name, .. } => write!(f, "{name}"),
+        }
+    }
+}
+
 pub struct IconFile {
-    pub path: PathBuf,
+    pub source: IconSource,
     pub metadata: Metadata,
     pub sheet_width: u32,
     pub sheet_height: u32,
@@ -24,10 +42,84 @@ pub struct IconFile {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconInfo {
-    pub path: PathBuf,
+    pub source: IconSource,
     pub metadata: Metadata,
     pub sheet_width: u32,
     pub sheet_height: u32,
+}
+
+impl IconFile {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, IconError> {
+        Self::load_source(IconSource::Path(path.as_ref().to_path_buf()))
+    }
+
+    pub fn load_source(source: IconSource) -> Result<Self, IconError> {
+        let (metadata, sheet_width, sheet_height, pixels) = match &source {
+            IconSource::Path(path) => read_icon(BufReader::new(File::open(path)?))?,
+            IconSource::Embedded { bytes, .. } => read_icon(Cursor::new(bytes.as_ref()))?,
+        };
+
+        Ok(Self {
+            source,
+            metadata,
+            sheet_width,
+            sheet_height,
+            pixels,
+        })
+    }
+
+    pub fn load_metadata(path: impl AsRef<Path>) -> Result<Metadata, IconError> {
+        Ok(Self::load_info(path)?.metadata)
+    }
+
+    pub fn load_info(path: impl AsRef<Path>) -> Result<IconInfo, IconError> {
+        Self::load_info_source(IconSource::Path(path.as_ref().to_path_buf()))
+    }
+
+    pub fn load_info_source(source: IconSource) -> Result<IconInfo, IconError> {
+        let (metadata, sheet_width, sheet_height) = match &source {
+            IconSource::Path(path) => sheet_description(BufReader::new(File::open(path)?))?,
+            IconSource::Embedded { bytes, .. } => sheet_description(Cursor::new(bytes.as_ref()))?,
+        };
+
+        Ok(IconInfo {
+            source,
+            metadata,
+            sheet_width,
+            sheet_height,
+        })
+    }
+
+    pub fn decode_embedded(name: String, base64: &str) -> Result<IconInfo, IconError> {
+        let compact = base64
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect::<Vec<_>>();
+        let bytes = Arc::from(STANDARD.decode(compact)?);
+
+        Self::load_info_source(IconSource::Embedded { name, bytes })
+    }
+
+    pub fn cell_count(&self) -> usize {
+        cell_count(&self.metadata, self.sheet_width, self.sheet_height)
+    }
+}
+
+impl IconInfo {
+    pub fn cell_count(&self) -> usize {
+        cell_count(&self.metadata, self.sheet_width, self.sheet_height)
+    }
+}
+
+fn cell_count(metadata: &Metadata, sheet_width: u32, sheet_height: u32) -> usize {
+    if metadata.width == 0 || metadata.height == 0 {
+        return 0;
+    }
+
+    let columns = (sheet_width / metadata.width) as usize;
+    let rows = (sheet_height / metadata.height) as usize;
+
+    columns * rows
 }
 
 /// `zTXt "Description"`
@@ -64,6 +156,13 @@ fn read_description<R: BufRead + Seek>(reader: R) -> Result<(Metadata, Reader<R>
     let metadata = Metadata::parse_description(&description?)?;
 
     Ok((metadata, reader))
+}
+
+fn sheet_description<R: BufRead + Seek>(reader: R) -> Result<(Metadata, u32, u32), IconError> {
+    let (metadata, reader) = read_description(reader)?;
+    let info = reader.info();
+
+    Ok((metadata, info.width, info.height))
 }
 
 fn read_icon<R: BufRead + Seek>(reader: R) -> Result<(Metadata, u32, u32, Vec<u8>), IconError> {
@@ -113,66 +212,14 @@ fn to_rgba8(info: &OutputInfo, buffer: Vec<u8>) -> Result<Vec<u8>, IconError> {
     Ok(rgba)
 }
 
-impl IconFile {
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, IconError> {
-        let path = path.as_ref();
-        let (metadata, sheet_width, sheet_height, pixels) = read_icon(BufReader::new(File::open(path)?))?;
-
-        Ok(Self {
-            path: path.to_path_buf(),
-            metadata,
-            sheet_width,
-            sheet_height,
-            pixels,
-        })
-    }
-
-    pub fn load_metadata(path: impl AsRef<Path>) -> Result<Metadata, IconError> {
-        Ok(Self::load_info(path)?.metadata)
-    }
-
-    pub fn load_info(path: impl AsRef<Path>) -> Result<IconInfo, IconError> {
-        let path = path.as_ref();
-        let (metadata, reader) = read_description(BufReader::new(File::open(path)?))?;
-        let info = reader.info();
-
-        Ok(IconInfo {
-            path: path.to_path_buf(),
-            metadata,
-            sheet_width: info.width,
-            sheet_height: info.height,
-        })
-    }
-
-    pub fn cell_count(&self) -> usize {
-        cell_count(&self.metadata, self.sheet_width, self.sheet_height)
-    }
-}
-
-impl IconInfo {
-    pub fn cell_count(&self) -> usize {
-        cell_count(&self.metadata, self.sheet_width, self.sheet_height)
-    }
-}
-
-fn cell_count(metadata: &Metadata, sheet_width: u32, sheet_height: u32) -> usize {
-    if metadata.width == 0 || metadata.height == 0 {
-        return 0;
-    }
-
-    let columns = (sheet_width / metadata.width) as usize;
-    let rows = (sheet_height / metadata.height) as usize;
-
-    columns * rows
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use png::{BitDepth, ColorType, Encoder};
 
-    use crate::{IconError, metadata::Dir, read_description, read_icon};
+    use crate::{IconError, IconFile, IconSource, metadata::Dir, read_description, read_icon};
 
     const DESCRIPTION: &str = "# BEGIN DMI\nversion = 4.0\n\twidth = 2\n\theight = 2\nstate = \"chair\"\n\tdirs = \
                                1\n\tframes = 1\n# END DMI\n";
@@ -286,5 +333,22 @@ mod tests {
         let (metadata, reader) = read_description(Cursor::new(bytes)).expect("metadata");
         assert_eq!(full, metadata);
         assert_eq!((reader.info().width, reader.info().height), (2, 2));
+    }
+
+    #[test]
+    fn embedded_icon_ignores_line_breaks() {
+        let bytes = encode(ColorType::Rgba, BitDepth::Eight, &[0; 16], Some(DESCRIPTION));
+        let text = STANDARD.encode(&bytes);
+        let (head, tail) = text.split_at(text.len() / 2);
+
+        let info = IconFile::decode_embedded(String::from("marker"), &format!("{head}\n\t{tail}")).expect("decode");
+        assert_eq!(info.metadata.states[0].name, "chair");
+        assert_eq!(
+            info.source,
+            IconSource::Embedded {
+                name: String::from("marker"),
+                bytes: bytes.into()
+            }
+        );
     }
 }
