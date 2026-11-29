@@ -1,0 +1,1 @@
+`icon.png` and `icon.ico` are the `buildmode_advanced` sprite from [tgstation](https://github.com/tgstation/tgstation) (`icons/hud/buildmode.dmi`), used under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

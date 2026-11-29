@@ -3,6 +3,7 @@ mod crash;
 mod dialog;
 mod events;
 pub(crate) mod external_editor;
+mod icon;
 mod logging;
 pub(crate) mod pacing;
 pub(crate) mod process;
@@ -310,6 +311,7 @@ impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let attributes = Window::default_attributes()
             .with_title(&self.title)
+            .with_window_icon(icon::window_icon())
             .with_inner_size(LogicalSize::new(1280, 720));
         let window = reveal::create_window(event_loop, attributes, self.settings.maximized).map_err(window_error)?;
         let window = Arc::new(window);
