@@ -11,6 +11,10 @@ fn main() {
     #[cfg(windows)]
     embed_windows_icon(&manifest_dir);
 
+    let target = env::var("TARGET").expect("Cargo sets TARGET");
+    println!("cargo:rustc-env=RMD_TARGET={target}");
+    println!("cargo:rerun-if-env-changed=RMD_SELF_UPDATE");
+
     let Some(hash) = git_output(&manifest_dir, &["rev-parse", "HEAD"]) else {
         return;
     };
