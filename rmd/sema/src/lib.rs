@@ -61,12 +61,44 @@ impl<'a> Analyzer<'a> {
 
     pub fn finish(mut self) -> (ObjectTree, Vec<SemaError>) {
         self.tree.resolve_parent_types();
+        self.inherit_override_declarations();
         self.resolve_names();
         self.resolve_var_types();
         self.tree.number_shared_vars();
         self.resolve_implicit_istype();
 
         (self.tree, self.errors)
+    }
+
+    fn inherit_override_declarations(&mut self) {
+        let inherited = self
+            .tree
+            .iter()
+            .flat_map(|decl| {
+                decl.vars.values().filter(|var| !var.declared).filter_map(|var| {
+                    let declaration = self.tree.ancestors(decl.id).find_map(|ancestor| {
+                        ancestor
+                            .vars
+                            .get(&var.name)
+                            .filter(|ancestor_var| ancestor_var.declared)
+                    })?;
+
+                    Some((
+                        decl.id,
+                        var.name.clone(),
+                        declaration.declared_type.clone(),
+                        declaration.modifiers,
+                    ))
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for (id, name, declared_type, modifiers) in inherited {
+            if let Some(var) = self.tree.get_mut(id).and_then(|decl| decl.vars.get_mut(&name)) {
+                var.declared_type = declared_type;
+                var.modifiers = modifiers;
+            }
+        }
     }
 
     fn resolve_names(&mut self) {
@@ -674,6 +706,17 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn overrides_inherit_declarations_through_parent_types() {
+        let (tree, errors) = analyze_source(fixture!(
+            "programs/overrides_inherit_declarations_through_parent_types.dm"
+        ));
+        assert!(errors.is_empty(), "{errors:?}");
+        let brood = tree.id_of(&TreePath::parse("/mob/living/brood")).unwrap();
+
+        assert!(tree.var(brood, &"scratch".into()).unwrap().modifiers.is_tmp);
     }
 
     #[test]
